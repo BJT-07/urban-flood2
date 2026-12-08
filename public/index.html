@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bengaluru Urban Flood Simulator</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div>
+        <h1>Bengaluru Urban Flood Simulator</h1>
+        <p>BBMP-bounded flood screening with satellite imagery, terrain-aware runoff, infrastructure-adjusted Curve Numbers and animated rainfall/flow.</p>
+      </div>
+    </header>
+
+    <div class="work">
+      <aside class="panel" aria-label="Workflow">
+
+        <section>
+          <h2>1 · Bengaluru study area</h2>
+          <label>Neighbourhood preset
+            <select id="regionPreset"><option value="">Choose a neighbourhood…</option><option value="koramangala">Koramangala</option><option value="whitefield">Whitefield</option><option value="indiranagar">Indiranagar</option><option value="marathahalli">Marathahalli</option><option value="yelahanka">Yelahanka</option><option value="rajajinagar">Rajajinagar</option><option value="jayanagar">Jayanagar</option><option value="hsr">HSR Layout</option><option value="hebbal">Hebbal</option><option value="vijayanagar">Vijayanagar</option></select>
+          </label>
+          <div class="status">Presets create an approximately 900 m × 900 m study window around each locality (automatically reduced near the BBMP edge). These are practical study extents, not official locality boundary polygons.</div>
+          <div class="row">
+            <input id="search" type="search" placeholder="Search a place (e.g. Koramangala, Bengaluru)" aria-label="Search a place">
+            <button id="searchBtn" class="ghost">Go</button>
+          </div>
+          <div class="row">
+            <button id="drawBtn">Draw area</button>
+            <button id="clearBtn" class="ghost">Clear</button>
+          </div>
+          <div class="status" id="areaInfo">Loading BBMP boundary…</div>
+        </section>
+
+        <section>
+          <h2>2 · Terrain and land cover</h2>
+          <div class="grid2">
+            <label>Cell size (m)
+              <select id="cell">
+                <option value="5">5</option>
+                <option value="10" selected>10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+                <option value="30">30</option>
+              </select>
+            </label>
+            <label>Other pervious CN
+              <input type="number" id="cnDef" value="80" min="40" max="98">
+            </label>
+          </div>
+          <p class="note">CN is assigned per cell from mapped buildings/roads, green cover and pervious ground; infrastructure density blends impervious CN (98) with pervious CN. Terrain slope/roughness and built-up density adapt grid resolution. Elevation controls flow routing, not CN directly. Soil-group data is not currently available, so pervious CN is an explicit screening assumption.</p>
+          <button id="btnTerrain" disabled>Fetch terrain and land cover</button>
+          <div class="status" id="terrainInfo"></div>
+        </section>
+
+        <section>
+          <h2>3 · Rainfall</h2>
+          <div class="grid2">
+            <label>Event
+              <select id="rainMode">
+                <option value="auto" selected>Largest day, last 10 years</option>
+                <option value="date">Specific date</option>
+              </select>
+            </label>
+            <label>Date
+              <input type="date" id="rainDate">
+            </label>
+          </div>
+          <button id="btnRain" disabled>Load rainfall</button>
+          <canvas id="hyeto" class="hyeto" width="320" height="70" hidden aria-label="Hourly rainfall"></canvas>
+          <div class="status" id="rainInfo"></div>
+        </section>
+
+        <section>
+          <h2>4 · Model</h2>
+          <div class="grid2">
+            <label>Manning n (overland)
+              <input type="number" id="nM" value="0.03" min="0.01" max="0.2" step="0.005">
+            </label>
+            <label>Drainage after rain (h)
+              <input type="number" id="extraHours" value="3" min="0" max="24" step="1">
+            </label>
+          </div>
+          <button id="btnRun" disabled>Run flow model</button>
+          <div class="progress" aria-live="polite"><div id="bar"></div></div>
+          <div class="status" id="progressMsg"></div>
+        </section>
+
+        <section id="resultsPanel" hidden>
+          <h2>5 · Results</h2>
+          <label>Water visualisation
+            <select id="visualMode"><option value="2d">2D scientific map</option><option value="3d" selected>3D-style water surface + flow ribbons</option></select>
+          </label>
+          <div class="row">
+            <label class="inline">Layer
+              <select id="layer">
+                <option value="depth">Flood depth</option>
+                <option value="velocity">Flow velocity</option>
+                <option value="hazard">Hazard class</option>
+                <option value="maxdepth">Maximum depth</option>
+                <option value="maxhazard">Maximum hazard</option>
+              </select>
+            </label>
+            <label class="inline">Speed
+              <select id="speed">
+                <option value="300">Slow</option>
+                <option value="160" selected>Medium</option>
+                <option value="80">Fast</option>
+              </select>
+            </label>
+          </div>
+          <div class="row timeline">
+            <button id="playBtn">Play</button>
+            <input type="range" id="frame" min="0" max="0" value="0" aria-label="Simulation time">
+          </div>
+          <div class="clock" id="clock"></div>
+          <label class="check"><input type="checkbox" id="flowChk" checked> Animate flow paths</label>
+          <div class="stats" id="stats"></div>
+          <div class="row">
+            <button id="exportGeo" class="ghost">Export GeoJSON</button>
+            <button id="exportCsv" class="ghost">Export CSV</button>
+          </div>
+        </section>
+
+        <div class="log" id="log" aria-live="polite"></div>
+      </aside>
+
+      <main class="stage">
+        <div id="map" role="region" aria-label="Map"></div>
+        <canvas id="rainCanvas" aria-hidden="true"></canvas>
+        <canvas id="flowCanvas" aria-hidden="true"></canvas>
+        <div class="legend-box" id="legend"></div>
+        <div class="attrib">Study boundary: DataMeet BBMP ward polygons · Terrain: open DEM · Land cover: OpenStreetMap · Rain: Open-Meteo ERA5</div>
+      </main>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/gis.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
