@@ -206,6 +206,16 @@ const GIS = (function () {
     return cn;
   }
 
+  /** Screening Manning n estimates by mapped hardscape, green cover, and other pervious land. */
+  function assignManningRoughness(cls) {
+    const values = [0.02, 0.15, 0.05], roughness = new Float32Array(cls.length);
+    for (let k = 0; k < cls.length; k++) {
+      if (cls[k] >= values.length) throw new Error('Unknown land-cover class for Manning roughness.');
+      roughness[k] = values[cls[k]];
+    }
+    return roughness;
+  }
+
   /** Choose cell width from land-cover density and terrain slope complexity, within practical limits. */
   function recommendCellSize(grid, classified, requested=10) {
     const stats=terrainStats(grid), n=grid.nx*grid.ny, built=classified.imperviousness||[];
@@ -239,5 +249,5 @@ const GIS = (function () {
     return { date: day, hours: mm, total: mm.reduce((a, b) => a + b, 0), mode };
   }
 
-  return { buildTerrain, fetchFeatures, toFeatures, classify, rainfall, terrainStats, assignCurveNumbers, recommendCellSize, mPerDegLon, mPerDegLat };
+  return { buildTerrain, fetchFeatures, toFeatures, classify, rainfall, terrainStats, assignCurveNumbers, assignManningRoughness, recommendCellSize, mPerDegLon, mPerDegLat };
 })();

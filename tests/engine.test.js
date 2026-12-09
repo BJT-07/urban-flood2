@@ -70,4 +70,12 @@ const filled = (N, v) => new Float64Array(N).fill(v);
   console.log('ok  zero rain');
 }
 
+{
+  assert.throws(() => E.run({
+    nx: 3, ny: 3, ct: 10, z: new Float64Array(9), cn: filled(9, 80), rain: [0],
+    n: new Float32Array(8).fill(0.03), extraHours: 0, frames: 2
+  }), /must match the model grid/);
+  console.log('ok  per-cell Manning input validation');
+}
+
 console.log('\nall engine tests passed');

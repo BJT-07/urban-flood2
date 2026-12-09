@@ -25,10 +25,14 @@ const GIS = new Function('FloodEngine', gisSrc + '\n;return GIS;')(E);
   };
   const { cls, counts } = GIS.classify(grid, feats);
   const at = (i, j) => cls[j * nx + i];
+  const roughAt = (i, j) => manning[j * nx + i];
+  const manning = GIS.assignManningRoughness(cls);
   assert.strictEqual(at(3, 5), 0, 'inside building');
   assert.strictEqual(at(0, 6), 2, 'open ground is pervious');
   assert.strictEqual(at(8, 8), 1, 'inside green area');
   assert.strictEqual(at(5, 7), 0, 'cell on the road is impervious');
+  assert.ok(roughAt(3, 5) < roughAt(0, 6) && roughAt(0, 6) < roughAt(8, 8),
+    'roughness reflects fetched land-cover classes');
   assert.strictEqual(counts[0] + counts[1] + counts[2], nx * ny);
   console.log('ok  land-cover classification', counts);
 }
@@ -92,7 +96,7 @@ const GIS = new Function('FloodEngine', gisSrc + '\n;return GIS;')(E);
   const { cls } = GIS.classify(grid, feats);
   const cn = new Float64Array(nx * ny);
   for (let k = 0; k < nx * ny; k++) cn[k] = cls[k] === 0 ? 98 : cls[k] === 1 ? 70 : 85;
-  const r = E.run({ nx, ny, ct, z, cn, rain: [10, 35, 35, 20, 5], n: 0.03, extraHours: 3, frames: 20 });
+  const r = E.run({ nx, ny, ct, z, cn, rain: [10, 35, 35, 20, 5], n: GIS.assignManningRoughness(cls), extraHours: 3, frames: 20 });
   const bowlCell = Math.floor(nx * 0.5) * nx + Math.floor(ny * 0.5); // near (150,150)
   assert.ok(r.stats.balanceError < 1e-6, 'balance ' + r.stats.balanceError);
   assert.ok(r.maxDepth[bowlCell] > 0.05, 'bowl should pond, got ' + r.maxDepth[bowlCell]);

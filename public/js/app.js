@@ -3,8 +3,10 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const { hazardClass } = FloodEngine;
-  const DPR = Math.min(2, window.devicePixelRatio || 1);
   const MAX_AREA_KM2 = 9;
+  const DEFAULT_CELL_SIZE = 10;
+  const DEFAULT_PERVIOUS_CN = 80;
+  const POST_RAIN_HOURS = 3;
 
   const RAMP = {
     depth: [[0,232,244,251],[0.2,127,191,230],[0.5,42,127,193],[1,11,46,107]],
@@ -37,15 +39,19 @@
   };
 
   const map = L.map('map', { zoomControl: true, preferCanvas: true, maxZoom: 19 }).setView([12.9716, 77.5946], 11);
-  // Esri World Imagery satellite basemap; the BBMP polygon mask below hides areas outside Bengaluru.
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
     maxZoom: 19, attribution: 'Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community'
-  }).addTo(map);
+  });
+  const terrainLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19, attribution: 'Tiles &copy; Esri'
+  });
+  satelliteLayer.addTo(map);
+  L.control.layers({ 'Satellite view': satelliteLayer, 'Terrain view': terrainLayer }, null, { position: 'topright' }).addTo(map);
   const BBMP_VIEW = L.latLngBounds([[12.72, 77.36], [13.25, 77.86]]);
   map.setMaxBounds(BBMP_VIEW); map.options.maxBoundsViscosity = 1.0;
   map.setMinZoom(10);
 
-  const APP = { bbox: null, rect: null, grid: null, rain: null, res: null, frame: 0, overlay: null, timer: null, worker: null, bbmp: null, boundaryLayer: null, outsideMask: null, rainAnim: null };
+  const APP = { bbox: null, rect: null, grid: null, rain: null, res: null, frame: 0, overlay: null, timer: null, worker: null, bbmp: null, boundaryLayer: null, outsideMask: null };
 
   // BBMP ward polygons (DataMeet; 2022 delimitation, 243 wards). Used for geographic clipping.
   async function loadBBMPBoundary() {
@@ -176,10 +182,8 @@
   /* ---------- settings ---------- */
   function settings() {
     return {
-      cell: +$('cell').value,
-      cnDef: +$('cnDef').value,
-      n: +$('nM').value,
-      extraHours: +$('extraHours').value,
+      cell: DEFAULT_CELL_SIZE,
+      cnDef: DEFAULT_PERVIOUS_CN,
       rainMode: $('rainMode').value,
       rainDate: $('rainDate').value
     };
@@ -206,12 +210,9 @@
       log(`Fetching terrain at about ${s.cell} m cells…`);
       const g = await GIS.buildTerrain(APP.bbox, s.cell, (f, msg) => setProgress(0.5 * f, msg));
       setProgress(0.55, 'Fetching OpenStreetMap buildings, roads and green areas…');
-      let feats = { buildings: [], roads: [], greens: [] }, osm = true;
-      try {
-        const els = await GIS.fetchFeatures(APP.bbox);
-        feats = GIS.toFeatures(els, APP.bbox, g.mLon, g.mLat);
-        log(`OSM: ${feats.buildings.length} buildings, ${feats.roads.length} road segments, ${feats.greens.length} green areas.`);
-      } catch (err) { osm = false; log('OSM unavailable: ' + err.message + ' Treating all ground as pervious.', 'warn'); }
+      const els = await GIS.fetchFeatures(APP.bbox);
+      const feats = GIS.toFeatures(els, APP.bbox, g.mLon, g.mLat);
+      log(`OSM: ${feats.buildings.length} buildings, ${feats.roads.length} road segments, ${feats.greens.length} green areas.`);
       setProgress(0.9, 'Classifying land cover…');
       let cl = GIS.classify(g, feats);
       // Choose grid resolution from observed terrain roughness and built-up density, then rebuild once.
@@ -224,6 +225,7 @@
         Object.assign(g, refined);
       }
       g.cls = cl.cls; g.imperviousness = cl.imperviousness; g.cn = GIS.assignCurveNumbers(g, cl, s.cnDef);
+      g.manningN = GIS.assignManningRoughness(g.cls);
       g.terrainStats = GIS.terrainStats(g);
       APP.grid = g; APP.res = null;
       const N = g.nx * g.ny;
@@ -233,8 +235,7 @@
         `Cover: ${fm(100 * cl.counts[0] / N)}% mapped impervious, ${fm(100 * cl.counts[1] / N)}% green, ${fm(100 * cl.counts[2] / N)}% other pervious.<br>` +
         `Adaptive CN: ${fm(Math.min(...g.cn),1)}–${fm(Math.max(...g.cn),1)} (mean ${fm(g.cn.reduce((a,b)=>a+b,0)/N,1)}); mean slope ${fm(g.terrainStats.meanSlopePct,1)}%.<br>` +
         `Neighbourhood hardscape index: ${fm(100*cl.imperviousness.reduce((a,b)=>a+b,0)/N,1)}%; adaptive grid: ${fm(N)} cells.` +
-        (g.nanCount ? `<br><span class="warn">${g.nanCount} cells had no elevation and were set to the mean.</span>` : '') +
-        (!osm ? `<br><span class="warn">No OSM data: all cells treated as pervious.</span>` : '');
+        (g.nanCount ? `<br><span class="warn">${g.nanCount} cells had no elevation and were set to the mean.</span>` : '');
       showCover();
       $('btnRain').disabled = false;
       log(`Grid ready: ${N} cells.`);
@@ -262,7 +263,6 @@
       $('rainInfo').innerHTML = `<b>${APP.rain.date}</b>: ${fm(APP.rain.total, 1)} mm in 24 h, peak hour ${fm(peakH, 1)} mm.<br>` +
         `<span class="sub-note">Hourly ERA5 reanalysis (Open-Meteo), applied uniformly across the area.</span>`;
       drawHyeto(APP.rain);
-      startRainfall(APP.rain);
       $('btnRun').disabled = false;
       log(`Rainfall loaded for ${APP.rain.date}: ${fm(APP.rain.total, 1)} mm.`);
     } catch (err) { log('Rainfall failed: ' + err.message, 'err'); }
@@ -299,7 +299,7 @@
     const w = new Worker('js/worker.js');
     APP.worker = w;
     $('btnRun').disabled = true; setProgress(0, 'Running the model…');
-    log(`Running model: ${N} cells; spatial CN ${Math.min(...cn).toFixed(1)}–${Math.max(...cn).toFixed(1)}; ${APP.rain.hours.length} h rain + ${s.extraHours} h drainage.`);
+    log(`Running model: ${N} cells; spatial CN ${Math.min(...cn).toFixed(1)}–${Math.max(...cn).toFixed(1)}; land-cover Manning n ${Math.min(...g.manningN).toFixed(3)}–${Math.max(...g.manningN).toFixed(3)}; ${APP.rain.hours.length} h rain + up to ${POST_RAIN_HOURS} h after rain.`);
     w.onmessage = ev => {
       const m = ev.data;
       if (m.type === 'progress') setProgress(m.value, `Simulating… ${Math.round(100 * m.value)}%`);
@@ -318,7 +318,7 @@
     w.onerror = e => { log('Worker error: ' + (e.message || 'unknown'), 'err'); $('btnRun').disabled = false; };
     w.postMessage({
       nx: g.nx, ny: g.ny, ct: g.ct, z: g.z, cn, rain: APP.rain.hours,
-      n: s.n, extraHours: s.extraHours, frames: 60
+      n: g.manningN, extraHours: POST_RAIN_HOURS, frames: 60
     });
   };
 
@@ -350,7 +350,6 @@
       ['Mass balance error', `${(st.balanceError * 100).toExponential(1)}%`]
     ].map(([a, b]) => `<div>${a}</div><b>${b}</b>`).join('');
     showFrame();
-    startFlow();
   }
 
   function showFrame() {
@@ -360,7 +359,6 @@
     const clock = APP.rain ? `${String(Math.floor(t)).padStart(2, '0')}:${String(Math.round((t % 1) * 60) % 60).padStart(2, '0')}` : `${t.toFixed(2)} h`;
     $('clock').textContent = `${APP.rain ? APP.rain.date + ' ' : ''}t = ${clock}`;
     renderLayer();
-    flowFrame = f;
   }
 
   $('frame').oninput = e => { APP.frame = +e.target.value; showFrame(); };
@@ -377,8 +375,6 @@
   };
   $('speed').onchange = () => { if (APP.timer) { stopPlay(); $('playBtn').click(); } };
   $('layer').onchange = () => renderLayer();
-  $('visualMode').onchange = () => { $('map').classList.toggle('bb-3d', $('visualMode').value === '3d'); if (APP.res) renderLayer(); };
-  $('flowChk').onchange = () => { $('flowCanvas').hidden = !$('flowChk').checked; if ($('flowChk').checked) startFlow(); };
 
   function renderLayer() {
     const R = APP.res, g = APP.grid, layer = $('layer').value, f = APP.frame;
@@ -400,14 +396,11 @@
       if (layer === 'depth' || layer === 'maxdepth') {
         if (h < 0.02) return [0,0,0,0];
         const c = ramp(h / 1.5, RAMP.depth);
-        if ($('visualMode').value === '3d') {
-          const i = k % g.nx, j = Math.floor(k / g.nx);
-          const left = i ? depth[k-1] : h, right = i+1<g.nx ? depth[k+1] : h;
-          const up = j ? depth[k-g.nx] : h, down = j+1<g.ny ? depth[k+g.nx] : h;
-          const light = Math.max(-0.22, Math.min(0.22, ((left-right) + (up-down)) * 0.32));
-          return [Math.max(0,Math.min(255,c[0]*(1+light))), Math.max(0,Math.min(255,c[1]*(1+light))), Math.max(0,Math.min(255,c[2]*(1+light))), 225];
-        }
-        return [c[0], c[1], c[2], 205];
+        const i = k % g.nx, j = Math.floor(k / g.nx);
+        const left = i ? depth[k-1] : h, right = i+1<g.nx ? depth[k+1] : h;
+        const up = j ? depth[k-g.nx] : h, down = j+1<g.ny ? depth[k+g.nx] : h;
+        const light = Math.max(-0.22, Math.min(0.22, ((left-right) + (up-down)) * 0.32));
+        return [Math.max(0,Math.min(255,c[0]*(1+light))), Math.max(0,Math.min(255,c[1]*(1+light))), Math.max(0,Math.min(255,c[2]*(1+light))), 225];
       }
       if (layer === 'velocity') {
         if (h < 0.02) return [0,0,0,0];
@@ -433,127 +426,6 @@
     APP.overlayKey = key;
   }
   function removeOverlay() { if (APP.overlay) { map.removeLayer(APP.overlay); APP.overlay = null; } }
-
-  /* ---------- animated flow particles ---------- */
-  const flowCanvas = $('flowCanvas'), fx = flowCanvas.getContext('2d');
-  let parts = [], flowFrame = 0, flowRunning = false, lastT = 0;
-  function sizeFlow() {
-    const sz = map.getSize();
-    flowCanvas.width = sz.x * DPR; flowCanvas.height = sz.y * DPR;
-    flowCanvas.style.width = sz.x + 'px'; flowCanvas.style.height = sz.y + 'px';
-    fx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  }
-  map.on('resize', sizeFlow);
-  sizeFlow();
-
-  function spawn(p) {
-    const R = APP.res, g = APP.grid, f = APP.frame, vx = R.vxFrames[f], vy = R.vyFrames[f];
-    for (let tries = 0; tries < 60; tries++) {
-      const k = Math.floor(Math.random() * g.nx * g.ny);
-      const sp = Math.hypot(vx[k], vy[k]);
-      if (sp > 0.02 || tries > 55) {
-        p.i = k % g.nx + Math.random(); p.j = Math.floor(k / g.nx) + Math.random(); p.age = 0; return p;
-      }
-    }
-    p.i = -1; return p;
-  }
-  function startFlow() {
-    if (flowRunning) return;
-    flowRunning = true; lastT = performance.now();
-    requestAnimationFrame(flowLoop);
-  }
-  const VIS = 10; // visual speed multiplier: cell-widths per second at 1 m/s
-  function flowLoop(now) {
-    if (!APP.res || !$('flowChk').checked) { flowRunning = false; fx.clearRect(0, 0, flowCanvas.width, flowCanvas.height); return; }
-    const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
-    const R = APP.res, g = APP.grid, f = flowFrame, vx = R.vxFrames[f], vy = R.vyFrames[f];
-    if (parts.length !== 520) { parts = []; for (let q = 0; q < 520; q++) parts.push(spawn({ i: -1, j: 0, age: 0 })); }
-    fx.globalCompositeOperation = 'destination-out';
-    fx.fillStyle = 'rgba(0,0,0,0.12)';
-    fx.fillRect(0, 0, flowCanvas.width / DPR, flowCanvas.height / DPR);
-    fx.globalCompositeOperation = 'source-over';
-    const b = APP.bbox, mLon = GIS.mPerDegLon((b.s + b.n) / 2), mLat = GIS.mPerDegLat;
-    const H = g.H, dy = H / g.ny;
-    for (let q = 0; q < parts.length; q++) {
-      const p = parts[q];
-      if (p.i < 0 || p.age > 240) { spawn(p); continue; }
-      const ci = Math.floor(p.i), cj = Math.floor(p.j);
-      if (ci < 0 || cj < 0 || ci >= g.nx || cj >= g.ny) { spawn(p); continue; }
-      const k = cj * g.nx + ci;
-      const u = vx[k], v = vy[k], sp = Math.hypot(u, v);
-      if (sp < 0.01) { p.age += 40; if (p.age > 240) spawn(p); continue; }
-      p.i += (u / g.ct) * VIS * dt;
-      p.j += (-v / dy) * VIS * dt;
-      p.age += 1;
-      // position on screen
-      const x = (p.i + 0) * g.ct, yy = H - p.j * dy;
-      const lon = b.w + x / mLon, lat = b.s + yy / mLat;
-      const pt = map.latLngToContainerPoint([lat, lon]);
-      const col = ramp(sp / 1.5, RAMP.vel);
-      const len = Math.max(5, Math.min(20, 5 + sp * 7));
-      const end = map.latLngToContainerPoint([lat - (v / Math.max(sp, 1e-6)) * len / mLat, lon + (u / Math.max(sp, 1e-6)) * len / mLon]);
-      const d = R.depthFrames[f][k], lift = Math.min(8, d * 18), width = Math.max(2.2, Math.min(7, 2 + sp * 2.2));
-      // Layered shadow, water body and specular crest create a raised 3D ribbon impression.
-      fx.lineCap = 'round'; fx.lineJoin = 'round';
-      fx.strokeStyle = 'rgba(0,24,55,.42)'; fx.lineWidth = width + 3;
-      fx.beginPath(); fx.moveTo(pt.x+1, pt.y+lift+2); fx.lineTo(end.x+1, end.y+lift+2); fx.stroke();
-      const grad = fx.createLinearGradient(pt.x,pt.y-lift,end.x,end.y-lift);
-      grad.addColorStop(0,`rgba(${Math.min(255,col[0]+35)|0},${Math.min(255,col[1]+55)|0},255,.92)`);
-      grad.addColorStop(.55,`rgba(${col[0]|0},${col[1]|0},${Math.max(150,col[2])|0},.88)`);
-      grad.addColorStop(1,'rgba(30,115,190,.72)');
-      fx.strokeStyle = grad; fx.lineWidth = width; fx.beginPath(); fx.moveTo(pt.x,pt.y-lift); fx.lineTo(end.x,end.y-lift); fx.stroke();
-      fx.strokeStyle = 'rgba(225,250,255,.8)'; fx.lineWidth = Math.max(.8,width*.22);
-      fx.beginPath(); fx.moveTo(pt.x,pt.y-lift-1); fx.lineTo(end.x,end.y-lift-1); fx.stroke();
-      const ang=Math.atan2(end.y-pt.y,end.x-pt.x), ah=Math.max(3,width*1.1);
-      fx.fillStyle='rgba(205,245,255,.88)'; fx.beginPath(); fx.moveTo(end.x,end.y-lift); fx.lineTo(end.x-ah*Math.cos(ang-.55),end.y-lift-ah*Math.sin(ang-.55)); fx.lineTo(end.x-ah*Math.cos(ang+.55),end.y-lift-ah*Math.sin(ang+.55)); fx.closePath(); fx.fill();
-    }
-    requestAnimationFrame(flowLoop);
-  }
-  map.on('moveend', () => { /* trails reset on move, keeps positions consistent */ fx.clearRect(0, 0, flowCanvas.width, flowCanvas.height); });
-
-  /* ---------- animated rainfall overlay ---------- */
-  const rainCanvas = $('rainCanvas'), rx = rainCanvas.getContext('2d');
-  let rainDrops = [], rainRunning = false, rainLast = 0, rainIntensity = 0, rainClipPath = null;
-  function sizeRain() {
-    const sz=map.getSize(); rainCanvas.width=sz.x*DPR; rainCanvas.height=sz.y*DPR;
-    rainCanvas.style.width=sz.x+'px'; rainCanvas.style.height=sz.y+'px'; rx.setTransform(DPR,0,0,DPR,0,0);
-  }
-  map.on('resize',()=>{sizeRain();buildRainClip();}); sizeRain();
-  function buildRainClip(){
-    if(!APP.bbmp || typeof Path2D==='undefined'){rainClipPath=null;return;}
-    const path=new Path2D();
-    APP.bbmp.features.forEach(f=>{const g=f.geometry;if(!g)return;const polys=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];polys.forEach(poly=>poly.forEach(ring=>{ring.forEach((pt,i)=>{const q=map.latLngToContainerPoint([pt[1],pt[0]]);if(i===0)path.moveTo(q.x,q.y);else path.lineTo(q.x,q.y);});path.closePath();}));});
-    rainClipPath=path;
-  }
-  map.on('moveend zoomend',buildRainClip);
-  function startRainfall(r) {
-    rainIntensity=Math.max(0,...r.hours); rainCanvas.hidden=false; rainDrops=[]; buildRainClip();
-    const n=Math.round(80+Math.min(1,rainIntensity/18)*420);
-    const w=map.getSize().x,h=map.getSize().y;
-    for(let i=0;i<n;i++) rainDrops.push({x:Math.random()*w,y:Math.random()*h,len:5+Math.random()*12,speed:170+Math.random()*260,alpha:.18+Math.random()*.42});
-    if(!rainRunning){rainRunning=true;rainLast=performance.now();requestAnimationFrame(rainLoop);}
-  }
-  function rainLoop(now) {
-    if(!APP.rain){rainRunning=false;rx.clearRect(0,0,rainCanvas.width,rainCanvas.height);rainCanvas.hidden=true;return;}
-    const dt=Math.min(.05,(now-rainLast)/1000);rainLast=now;
-    const firstWet=APP.rain.hours.findIndex(v=>v>0);
-    const hour=APP.res&&APP.res.times.length?Math.max(0,Math.min(23,Math.floor(APP.res.times[APP.frame]||0))):Math.max(0,firstWet);
-    const mm=APP.rain.hours[hour]||0, intensity=Math.min(1,mm/12);
-    const desired=mm>0.05?Math.round(55+Math.min(1,mm/15)*470):0, w=rainCanvas.width/DPR,h=rainCanvas.height/DPR;
-    while(rainDrops.length<desired)rainDrops.push({x:Math.random()*w,y:Math.random()*h,len:5+Math.random()*12,speed:170+Math.random()*260,alpha:.18+Math.random()*.42});
-    if(rainDrops.length>desired)rainDrops.length=desired;
-    rx.clearRect(0,0,w,h); rx.save(); if(rainClipPath)rx.clip(rainClipPath,'evenodd');
-    rx.lineCap='round'; rx.lineWidth=1.15+intensity*1.3;
-    for(const d of rainDrops){
-      d.y+=d.speed*dt; d.x-=d.speed*dt*.16;
-      if(d.y>rainCanvas.height/DPR+20||d.x<-20){d.y=-d.len-Math.random()*30;d.x=Math.random()*(rainCanvas.width/DPR+30);}
-      rx.strokeStyle=`rgba(178,220,245,${d.alpha*(.25+intensity*.9)})`;
-      rx.beginPath();rx.moveTo(d.x,d.y);rx.lineTo(d.x-2.2,d.y+d.len*(.65+intensity*.35));rx.stroke();
-    }
-    rx.restore();
-    requestAnimationFrame(rainLoop);
-  }
-  map.on('moveend',()=>{if(APP.rain){rainDrops.forEach(d=>{d.x=Math.random()*map.getSize().x;d.y=Math.random()*map.getSize().y;});}});
 
   /* ---------- exports (downloads work when the app runs locally) ---------- */
   function download(name, text, type) {
@@ -605,12 +477,5 @@
 
   /* ---------- init ---------- */
   $('rainMode').dispatchEvent(new Event('change'));
-  $('visualMode').dispatchEvent(new Event('change'));
-  fetch('/api/osm-status').then(r => r.ok ? r.json() : null).then(s => {
-    if (!s) return;
-    if (s.available) log('OpenStreetMap source: local Geofabrik Southern India PBF (' + s.path + ').');
-    else if (s.file_found && !s.parser_available) log('Geofabrik PBF detected, but pyosmium is missing; install requirements.txt to use it. Overpass fallback is active.', 'warn');
-    else log('Geofabrik PBF not found; Overpass fallback is active. See README to install the Southern India extract.', 'warn');
-  }).catch(() => {});
   log('Bengaluru mode: wait for BBMP boundary, select a neighbourhood preset or draw inside BBMP, then fetch terrain.');
 })();

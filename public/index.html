@@ -12,7 +12,7 @@
     <header class="top">
       <div>
         <h1>Bengaluru Urban Flood Simulator</h1>
-        <p>BBMP-bounded flood screening with satellite imagery, terrain-aware runoff, infrastructure-adjusted Curve Numbers and animated rainfall/flow.</p>
+        <p>BBMP-bounded flood screening with satellite imagery, terrain-aware runoff, infrastructure-adjusted Curve Numbers and interactive rainfall simulation.</p>
       </div>
     </header>
 
@@ -38,21 +38,7 @@
 
         <section>
           <h2>2 · Terrain and land cover</h2>
-          <div class="grid2">
-            <label>Cell size (m)
-              <select id="cell">
-                <option value="5">5</option>
-                <option value="10" selected>10</option>
-                <option value="15">15</option>
-                <option value="20">20</option>
-                <option value="30">30</option>
-              </select>
-            </label>
-            <label>Other pervious CN
-              <input type="number" id="cnDef" value="80" min="40" max="98">
-            </label>
-          </div>
-          <p class="note">CN is assigned per cell from mapped buildings/roads, green cover and pervious ground; infrastructure density blends impervious CN (98) with pervious CN. Terrain slope/roughness and built-up density adapt grid resolution. Elevation controls flow routing, not CN directly. Soil-group data is not currently available, so pervious CN is an explicit screening assumption.</p>
+          <p class="note">The model starts at 10 m cell width and adapts grid resolution to terrain slope/roughness and built-up density. CN is assigned per cell from mapped buildings/roads, green cover and pervious ground; other pervious ground uses CN 80, while infrastructure density blends impervious CN (98) with pervious CN. Elevation controls flow routing, not CN directly. Soil-group data is not currently available, so pervious CN is an explicit screening assumption.</p>
           <button id="btnTerrain" disabled>Fetch terrain and land cover</button>
           <div class="status" id="terrainInfo"></div>
         </section>
@@ -77,14 +63,7 @@
 
         <section>
           <h2>4 · Model</h2>
-          <div class="grid2">
-            <label>Manning n (overland)
-              <input type="number" id="nM" value="0.03" min="0.01" max="0.2" step="0.005">
-            </label>
-            <label>Drainage after rain (h)
-              <input type="number" id="extraHours" value="3" min="0" max="24" step="1">
-            </label>
-          </div>
+          <p class="note">Overland roughness is estimated per cell from fetched land cover (n=0.02 hardscape, 0.15 green cover, 0.05 other pervious). The model runs for up to 3 hours after rainfall, or until surface water drains; storm-drain infrastructure is not currently modeled.</p>
           <button id="btnRun" disabled>Run flow model</button>
           <div class="progress" aria-live="polite"><div id="bar"></div></div>
           <div class="status" id="progressMsg"></div>
@@ -92,9 +71,7 @@
 
         <section id="resultsPanel" hidden>
           <h2>5 · Results</h2>
-          <label>Water visualisation
-            <select id="visualMode"><option value="2d">2D scientific map</option><option value="3d" selected>3D-style water surface + flow ribbons</option></select>
-          </label>
+          <div class="note">3D-style shaded water surface</div>
           <div class="row">
             <label class="inline">Layer
               <select id="layer">
@@ -118,7 +95,6 @@
             <input type="range" id="frame" min="0" max="0" value="0" aria-label="Simulation time">
           </div>
           <div class="clock" id="clock"></div>
-          <label class="check"><input type="checkbox" id="flowChk" checked> Animate flow paths</label>
           <div class="stats" id="stats"></div>
           <div class="row">
             <button id="exportGeo" class="ghost">Export GeoJSON</button>
@@ -130,11 +106,9 @@
       </aside>
 
       <main class="stage">
-        <div id="map" role="region" aria-label="Map"></div>
-        <canvas id="rainCanvas" aria-hidden="true"></canvas>
-        <canvas id="flowCanvas" aria-hidden="true"></canvas>
+        <div id="map" class="bb-3d" role="region" aria-label="Map"></div>
         <div class="legend-box" id="legend"></div>
-        <div class="attrib">Study boundary: DataMeet BBMP ward polygons · Terrain: open DEM · Land cover: OpenStreetMap · Rain: Open-Meteo ERA5</div>
+        <div class="attrib">Study boundary: DataMeet BBMP ward polygons · Model elevation: open DEM · Land cover: OpenStreetMap · Rain: Open-Meteo ERA5</div>
       </main>
     </div>
   </div>

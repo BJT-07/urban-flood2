@@ -71,8 +71,6 @@ button.ghost { background: transparent; color: var(--accent); border: 1px solid 
 
 .stage { position: relative; min-width: 0; min-height: 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
 #map { position: absolute; inset: 0; }
-#rainCanvas { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 440; }
-#flowCanvas { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 450; }
 #map.bb-3d .leaflet-image-layer.raster { filter: saturate(1.35) contrast(1.12) drop-shadow(0 3px 4px rgba(0,35,75,.36)); }
 #map.bb-3d .leaflet-overlay-pane { filter: drop-shadow(0 1px 2px rgba(0,45,80,.2)); }
 .leaflet-image-layer.raster { image-rendering: auto; filter: saturate(1.08); }

@@ -166,6 +166,32 @@ def fetch_cached(key, url, data=None, headers=None, timeout=90):
     return body, ctype
 
 
+def fetch_osm_features(query):
+    """Use the local extract when readable, falling back to Overpass on extraction errors."""
+    def overpass():
+        return fetch_cached(
+            "overpass|" + query,
+            UPSTREAM["overpass"],
+            data=urllib.parse.urlencode({"data": query}).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=120,
+        )[0]
+
+    if not osm_pbf_status()["available"]:
+        return overpass()
+
+    try:
+        return extract_pbf_features(query)
+    except UpstreamError as pbf_error:
+        sys.stderr.write("Local OSM PBF failed; trying Overpass fallback: %s\n" % pbf_error)
+        try:
+            return overpass()
+        except UpstreamError as overpass_error:
+            raise UpstreamError(
+                "Local OSM PBF failed (%s); Overpass fallback failed (%s)." % (pbf_error, overpass_error)
+            ) from overpass_error
+
+
 def _ctype_for(key):
     if key.startswith("tile|"):
         return "image/png"
@@ -225,18 +251,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json_error(400, "query missing or too large")
         query = self.rfile.read(length).decode("utf-8", "replace")
         try:
-            status = osm_pbf_status()
-            if status["available"]:
-                body = extract_pbf_features(query)
-            else:
-                # Keep the app usable before the regional PBF has been downloaded.
-                body, _ = fetch_cached(
-                    "overpass|" + query,
-                    UPSTREAM["overpass"],
-                    data=urllib.parse.urlencode({"data": query}).encode(),
-                    headers={"Content-Type": "application/x-www-form-urlencoded"},
-                    timeout=120,
-                )
+            body = fetch_osm_features(query)
         except UpstreamError as e:
             return self._json_error(502, str(e))
         self._send(200, body, "application/json")

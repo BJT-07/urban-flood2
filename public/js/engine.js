@@ -67,17 +67,24 @@
    * o.z          Float64Array ground elevation [m], length nx*ny
    * o.cn         Float64Array curve number per cell
    * o.rain       hourly rainfall [mm], array
-   * o.n          Manning roughness for overland flow
+   * o.n          scalar or per-cell Manning roughness for overland flow
    * o.extraHours hours simulated after the rain stops (drainage)
    * o.frames     number of stored snapshots
    * o.onProgress(fraction) optional callback
    */
   function run(o) {
     const nx = o.nx, ny = o.ny, ct = o.ct, z = o.z, cn = o.cn, rain = o.rain;
-    const n = o.n || 0.03, extraHours = o.extraHours == null ? 3 : o.extraHours;
+    const manning = o.n == null ? 0.03 : o.n, extraHours = o.extraHours == null ? 3 : o.extraHours;
     const frames = Math.max(2, o.frames || 48);
     const N = nx * ny, A = ct * ct, Hrs = rain.length;
     if (N > 60000) throw new Error('Grid too large for the in-browser model (' + N + ' cells; hard limit 60,000). Increase cell size or choose a smaller neighbourhood window.');
+    if (typeof manning === 'number') {
+      if (!Number.isFinite(manning) || manning <= 0) throw new Error('Manning roughness must be positive.');
+    } else {
+      if (!manning || manning.length !== N) throw new Error('Per-cell Manning roughness must match the model grid.');
+      for (let k = 0; k < N; k++) if (!Number.isFinite(manning[k]) || manning[k] <= 0)
+        throw new Error('Every per-cell Manning roughness value must be positive.');
+    }
 
     const cumR = new Float64Array(Hrs + 1);
     for (let h = 0; h < Hrs; h++) cumR[h + 1] = cumR[h] + rain[h];
@@ -173,6 +180,7 @@
         out[k] = 0; spd[k] = 0;
         if (S[k] <= 0 || slope[k] <= 0) continue;
         const d = S[k] / A;
+        const n = typeof manning === 'number' ? manning : manning[k];
         const qrate = ct * Math.pow(d, 5 / 3) / n * Math.sqrt(slope[k]);
         let vol = qrate * dtE;
         // Stability: never move more than half the water-surface difference
