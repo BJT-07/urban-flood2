@@ -10,6 +10,25 @@ const E = require('../public/js/engine.js');
 const gisSrc = fs.readFileSync(path.join(__dirname, '../public/js/gis.js'), 'utf8');
 const GIS = new Function('FloodEngine', gisSrc + '\n;return GIS;')(E);
 
+// Region polygons become active cells only; holes remain outside the selected area.
+{
+  const bbox = { s: 0, w: 0, n: 4, e: 4 };
+  const grid = {
+    nx: 4, ny: 4, mLon: 1, mLat: 1,
+    xc: Float64Array.from([0.5, 1.5, 2.5, 3.5, 0.5, 1.5, 2.5, 3.5, 0.5, 1.5, 2.5, 3.5, 0.5, 1.5, 2.5, 3.5]),
+    yc: Float64Array.from([3.5, 3.5, 3.5, 3.5, 2.5, 2.5, 2.5, 2.5, 1.5, 1.5, 1.5, 1.5, 0.5, 0.5, 0.5, 0.5])
+  };
+  const polygon = {
+    type: 'Polygon',
+    coordinates: [[[0,0],[4,0],[4,4],[0,4],[0,0]], [[1,1],[3,1],[3,3],[1,3],[1,1]]]
+  };
+  const mask = GIS.maskForGeometry(grid, bbox, polygon);
+  assert.strictEqual(mask.reduce((sum, active) => sum + active, 0), 12, 'polygon hole excluded from active cells');
+  assert.strictEqual(mask[5], 0, 'cell in polygon hole is inactive');
+  assert.strictEqual(mask[0], 1, 'cell inside polygon is active');
+  console.log('ok  ward polygon cell mask');
+}
+
 // 1. Classification: buildings -> 0, roads -> 0, green -> 1, rest -> 2.
 {
   const nx = 10, ny = 10, ct = 10, H = ny * ct;

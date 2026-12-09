@@ -70,6 +70,21 @@ const filled = (N, v) => new Float64Array(N).fill(v);
   console.log('ok  zero rain');
 }
 
+// Only active polygon cells receive rain, produce runoff, and contribute to statistics.
+{
+  const nx = 5, ny = 5, N = nx * ny;
+  const mask = new Uint8Array(N);
+  mask[12] = 1; mask[13] = 1;
+  const rain = [80];
+  const r = E.run({ nx, ny, ct: 10, z: grid(nx, ny, () => 100), cn: filled(N, 98), rain, mask, extraHours: 0, frames: 3 });
+  const expectedRunoff = E.scsQ(rain[0], 98) / 1000 * 100 * 2;
+  assert.ok(Math.abs(r.stats.runoffVolume - expectedRunoff) < 1e-8, 'runoff is limited to active cells');
+  assert.ok(Math.abs(r.stats.rainVolume - rain[0] / 1000 * 100 * 2) < 1e-10, 'rain volume uses active area');
+  assert.strictEqual(r.maxDepth[11], 0, 'inactive cells remain dry');
+  assert.ok(r.stats.balanceError < 1e-6, 'masked simulation conserves mass');
+  console.log('ok  masked region simulation');
+}
+
 {
   assert.throws(() => E.run({
     nx: 3, ny: 3, ct: 10, z: new Float64Array(9), cn: filled(9, 80), rain: [0],

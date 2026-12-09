@@ -29,6 +29,7 @@
     const l = stops[stops.length-1]; return [l[1], l[2], l[3]];
   }
   const fm = (x, d = 0) => Number.isFinite(x) ? x.toLocaleString(undefined, { maximumFractionDigits: d }) : '–';
+  const escapeHtml = value => String(value).replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
   const log = (msg, cls) => {
     const d = document.createElement('div'); d.textContent = msg; if (cls) d.className = cls;
     $('log').appendChild(d); $('log').scrollTop = 1e9;
@@ -51,14 +52,40 @@
   map.setMaxBounds(BBMP_VIEW); map.options.maxBoundsViscosity = 1.0;
   map.setMinZoom(10);
 
-  const APP = { bbox: null, rect: null, grid: null, rain: null, res: null, frame: 0, overlay: null, timer: null, worker: null, bbmp: null, boundaryLayer: null, outsideMask: null };
+  const APP = { bbox: null, rect: null, grid: null, rain: null, res: null, frame: 0, overlay: null, timer: null, worker: null, bbmp: null, boundaryLayer: null, outsideMask: null, selectedRegion: null };
 
   // BBMP ward polygons (DataMeet; 2022 delimitation, 243 wards). Used for geographic clipping.
   async function loadBBMPBoundary() {
     try {
       const r = await fetch('/api/bbmp-boundary'); if (!r.ok) throw new Error('HTTP ' + r.status);
       APP.bbmp = await r.json();
-      APP.boundaryLayer = L.geoJSON(APP.bbmp, { style: { color: '#ffd166', weight: 1.4, opacity: .9, fillOpacity: 0 } }).addTo(map);
+      APP.boundaryLayer = L.geoJSON(APP.bbmp, {
+        style: { color: '#ffd166', weight: 1.4, opacity: .9, fillColor: '#ffd166', fillOpacity: .03 },
+        onEachFeature: (feature, layer) => {
+          const name = wardName(feature);
+          const tooltip = document.createElement('span');
+          tooltip.textContent = `${name} — click to select`;
+          layer.bindTooltip(tooltip, { sticky: true });
+          layer.on('mouseover', e => {
+            if (APP.selectedRegion && APP.selectedRegion.feature === feature) return;
+            e.target.setStyle({ color: '#fff', weight: 2, fillOpacity: .18 });
+          });
+          layer.on('mouseout', e => {
+            if (APP.selectedRegion && APP.selectedRegion.feature === feature) return;
+            APP.boundaryLayer.resetStyle(e.target);
+          });
+          layer.on('click', e => {
+            if (drawMode) return;
+            const bounds = layer.getBounds();
+            const b = { s: bounds.getSouth(), w: bounds.getWest(), n: bounds.getNorth(), e: bounds.getEast() };
+            const region = { feature, layer, name, areaKm2: geometryAreaKm2(feature.geometry) };
+            if (!setBBox(b, true, region)) return;
+            $('regionPreset').value = '';
+            $('search').value = name;
+            log(`Selected ${name} ward (${fm(region.areaKm2, 2)} km²); the model follows its polygon boundary.`);
+          });
+        }
+      }).addTo(map);
       // Even-odd polygon mask: BBMP exterior rings become holes in a rectangle, so only BBMP remains bright.
       const outer = [[12.72,77.36],[12.72,77.86],[13.25,77.86],[13.25,77.36]];
       const holes = [];
@@ -66,7 +93,7 @@
       APP.outsideMask = L.polygon([outer, ...holes], { stroke:false, fillColor:'#111820', fillOpacity:.62, fillRule:'evenodd', interactive:false }).addTo(map);
       APP.outsideMask.bringToFront(); APP.boundaryLayer.bringToFront();
       map.fitBounds(APP.boundaryLayer.getBounds(), { padding: [12, 12] });
-      $('areaInfo').textContent = 'BBMP boundary loaded. Choose a neighbourhood preset or draw a study rectangle inside the boundary.';
+      $('areaInfo').textContent = 'Click a ward to select its boundary, choose a neighbourhood preset, or draw a study rectangle.';
       log('BBMP boundary loaded: DataMeet 243-ward dataset (2022 delimitation).');
     } catch (e) { $('areaInfo').innerHTML = '<span class="warn">BBMP boundary could not be loaded. Check internet/server connection; area selection is disabled until it loads.</span>'; log('BBMP boundary unavailable: ' + e.message, 'err'); }
   }
@@ -102,15 +129,58 @@
     const mLon = GIS.mPerDegLon((b.s + b.n) / 2), mLat = GIS.mPerDegLat;
     return ((b.e - b.w) * mLon) * ((b.n - b.s) * mLat) / 1e6;
   }
-  function setBBox(b, fit) {
-    if (!bboxInsideBBMP(b)) { log('Selected rectangle extends outside the BBMP boundary. Choose a smaller area fully inside BBMP.', 'warn'); return false; }
+  function geometryAreaKm2(geometry) {
+    const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] :
+      geometry.type === 'MultiPolygon' ? geometry.coordinates : [];
+    if (!polygons.length) throw new Error('Selected ward has no supported polygon geometry.');
+    const rings = polygons.reduce((all, polygon) => all.concat(polygon), []);
+    const lats = rings.reduce((all, ring) => all.concat(ring.map(point => point[1])), []);
+    const mLon = GIS.mPerDegLon((Math.min(...lats) + Math.max(...lats)) / 2);
+    const ringArea = ring => {
+      let sum = 0;
+      for (let i = 0; i < ring.length; i++) {
+        const next = ring[(i + 1) % ring.length];
+        sum += ring[i][0] * mLon * next[1] * GIS.mPerDegLat - next[0] * mLon * ring[i][1] * GIS.mPerDegLat;
+      }
+      return Math.abs(sum / 2);
+    };
+    return polygons.reduce((area, polygon) =>
+      area + (polygon.length ? ringArea(polygon[0]) - polygon.slice(1).reduce((holes, ring) => holes + ringArea(ring), 0) : 0), 0
+    ) / 1e6;
+  }
+  function wardName(feature) {
+    const properties = feature.properties || {};
+    return properties.KGISWardName || `Ward ${properties.KGISWardNo || ''}`.trim();
+  }
+  function updateWardStyles() {
+    if (!APP.boundaryLayer) return;
+    APP.boundaryLayer.eachLayer(layer => {
+      const selected = APP.selectedRegion && APP.selectedRegion.feature === layer.feature;
+      layer.setStyle(selected
+        ? { color: '#00e5ff', weight: 3, opacity: 1, fillColor: '#00e5ff', fillOpacity: .2 }
+        : { color: '#ffd166', weight: 1.4, opacity: .9, fillColor: '#ffd166', fillOpacity: .03 });
+    });
+    if (APP.selectedRegion) APP.selectedRegion.layer.bringToFront();
+  }
+  function selectedAreaKm2() {
+    return APP.selectedRegion ? APP.selectedRegion.areaKm2 : APP.bbox ? areaKm2(APP.bbox) : 0;
+  }
+  function setBBox(b, fit, region) {
+    if (!region && !bboxInsideBBMP(b)) { log('Selected rectangle extends outside the BBMP boundary. Choose a smaller area fully inside BBMP.', 'warn'); return false; }
     APP.bbox = b;
+    APP.selectedRegion = region || null;
     const bounds = [[b.s, b.w], [b.n, b.e]];
-    if (APP.rect) APP.rect.setBounds(bounds);
+    if (region) {
+      if (APP.rect) { map.removeLayer(APP.rect); APP.rect = null; }
+    } else if (APP.rect) APP.rect.setBounds(bounds);
     else APP.rect = L.rectangle(bounds, { color: '#0d5c8a', weight: 2, fillOpacity: 0.06 }).addTo(map);
+    updateWardStyles();
     if (fit) map.fitBounds(bounds, { padding: [20, 20] });
-    const a = areaKm2(b);
-    $('areaInfo').innerHTML = `<b>${fm(a, 2)} km²</b> selected (${fm(b.s, 4)}, ${fm(b.w, 4)}) to (${fm(b.n, 4)}, ${fm(b.e, 4)}).` +
+    const a = selectedAreaKm2();
+    $('areaInfo').innerHTML = region
+      ? `<b>${escapeHtml(region.name)}</b> ward selected (${fm(a, 2)} km²); simulation is clipped to its boundary.` +
+        (a > MAX_AREA_KM2 ? `<br><span class="warn">Above ${MAX_AREA_KM2} km². Select a smaller area for an in-browser run.</span>` : '')
+      : `<b>${fm(a, 2)} km²</b> selected (${fm(b.s, 4)}, ${fm(b.w, 4)}) to (${fm(b.n, 4)}, ${fm(b.e, 4)}).` +
       (a > MAX_AREA_KM2 ? `<br><span class="warn">Above ${MAX_AREA_KM2} km². Select a smaller area for an in-browser run.</span>` : '');
     $('btnTerrain').disabled = a > MAX_AREA_KM2;
     resetResults();
@@ -118,7 +188,10 @@
   }
   function clearArea() {
     APP.bbox = null;
+    APP.selectedRegion = null;
     if (APP.rect) { map.removeLayer(APP.rect); APP.rect = null; }
+    $('regionPreset').value = '';
+    updateWardStyles();
     $('areaInfo').textContent = 'No area selected.';
     $('btnTerrain').disabled = true;
     resetResults();
@@ -144,7 +217,11 @@
     const b = bboxOf(anchor, e.latlng);
     if (b.n - b.s < 1e-4 || b.e - b.w < 1e-4) { log('Area too small. Drag a larger rectangle.', 'warn'); clearArea(); return; }
     if (setBBox(b, false)) log(`Area selected inside BBMP: ${fm(areaKm2(b), 2)} km².`);
-    else if (APP.rect) { if (APP.bbox) APP.rect.setBounds([[APP.bbox.s, APP.bbox.w], [APP.bbox.n, APP.bbox.e]]); else { map.removeLayer(APP.rect); APP.rect = null; } }
+    else if (APP.rect) {
+      if (APP.selectedRegion) { map.removeLayer(APP.rect); APP.rect = null; }
+      else if (APP.bbox) APP.rect.setBounds([[APP.bbox.s, APP.bbox.w], [APP.bbox.n, APP.bbox.e]]);
+      else { map.removeLayer(APP.rect); APP.rect = null; }
+    }
   });
 
   $('searchBtn').onclick = async () => {
@@ -194,6 +271,7 @@
 
   /* ---------- step 1: terrain and land cover ---------- */
   function resetResults() {
+    if (APP.worker) { APP.worker.terminate(); APP.worker = null; }
     APP.grid = null; APP.rain = null; APP.res = null;
     $('btnRain').disabled = true; $('btnRun').disabled = true;
     $('terrainInfo').textContent = ''; $('rainInfo').textContent = '';
@@ -204,14 +282,21 @@
 
   $('btnTerrain').onclick = async () => {
     if (!APP.bbox) return;
+    const bbox = APP.bbox, region = APP.selectedRegion;
     const s = settings();
     $('btnTerrain').disabled = true; setProgress(0, 'Starting…');
     try {
       log(`Fetching terrain at about ${s.cell} m cells…`);
-      const g = await GIS.buildTerrain(APP.bbox, s.cell, (f, msg) => setProgress(0.5 * f, msg));
+      const g = await GIS.buildTerrain(bbox, s.cell, (f, msg) => setProgress(0.5 * f, msg));
+      if (APP.bbox !== bbox || APP.selectedRegion !== region) throw new Error('Area selection changed while data was loading. Fetch terrain again for the selected area.');
+      if (region) {
+        g.mask = GIS.maskForGeometry(g, bbox, region.feature.geometry);
+        if (!g.mask.some(active => active)) throw new Error('The selected ward is smaller than the model grid. Choose another ward or draw a study area.');
+      }
       setProgress(0.55, 'Fetching OpenStreetMap buildings, roads and green areas…');
-      const els = await GIS.fetchFeatures(APP.bbox);
-      const feats = GIS.toFeatures(els, APP.bbox, g.mLon, g.mLat);
+      const els = await GIS.fetchFeatures(bbox);
+      if (APP.bbox !== bbox || APP.selectedRegion !== region) throw new Error('Area selection changed while data was loading. Fetch terrain again for the selected area.');
+      const feats = GIS.toFeatures(els, bbox, g.mLon, g.mLat);
       log(`OSM: ${feats.buildings.length} buildings, ${feats.roads.length} road segments, ${feats.greens.length} green areas.`);
       setProgress(0.9, 'Classifying land cover…');
       let cl = GIS.classify(g, feats);
@@ -220,7 +305,12 @@
       if (Math.abs(adaptiveCell - g.ct) / g.ct > 0.15) {
         log(`Adapting grid to ${adaptiveCell.toFixed(1)} m using slope and infrastructure density…`);
         setProgress(0.72, 'Refining grid for local terrain and built-up density…');
-        const refined = await GIS.buildTerrain(APP.bbox, adaptiveCell, (f, msg) => setProgress(0.72 + 0.18*f, msg));
+        const refined = await GIS.buildTerrain(bbox, adaptiveCell, (f, msg) => setProgress(0.72 + 0.18*f, msg));
+        if (APP.bbox !== bbox || APP.selectedRegion !== region) throw new Error('Area selection changed while data was loading. Fetch terrain again for the selected area.');
+        if (region) {
+          refined.mask = GIS.maskForGeometry(refined, bbox, region.feature.geometry);
+          if (!refined.mask.some(active => active)) throw new Error('The selected ward is smaller than the model grid. Choose another ward or draw a study area.');
+        }
         cl = GIS.classify(refined, feats);
         Object.assign(g, refined);
       }
@@ -229,18 +319,30 @@
       g.terrainStats = GIS.terrainStats(g);
       APP.grid = g; APP.res = null;
       const N = g.nx * g.ny;
+      const activeCells = g.mask ? g.mask.reduce((sum, active) => sum + active, 0) : N;
+      const activeStats = { minZ: Infinity, maxZ: -Infinity, minCN: Infinity, maxCN: -Infinity, totalCN: 0, built: 0 };
+      for (let k = 0; k < N; k++) {
+        if (g.mask && !g.mask[k]) continue;
+        activeStats.minZ = Math.min(activeStats.minZ, g.z[k]);
+        activeStats.maxZ = Math.max(activeStats.maxZ, g.z[k]);
+        activeStats.minCN = Math.min(activeStats.minCN, g.cn[k]);
+        activeStats.maxCN = Math.max(activeStats.maxCN, g.cn[k]);
+        activeStats.totalCN += g.cn[k];
+        activeStats.built += g.imperviousness[k];
+      }
       $('terrainInfo').innerHTML =
-        `<b>${g.nx} × ${g.ny} cells</b> at ${fm(g.ct, 1)} m actual cells (requested ${fm(g.requestedCellSize)} m; ${fm(g.nx * g.ct)} × ${fm(g.H)} m).<br>` +
-        `Elevation ${fm(Math.min(...g.z), 1)}–${fm(Math.max(...g.z), 1)} m, open terrain zoom ${g.zoom}.<br>` +
-        `Cover: ${fm(100 * cl.counts[0] / N)}% mapped impervious, ${fm(100 * cl.counts[1] / N)}% green, ${fm(100 * cl.counts[2] / N)}% other pervious.<br>` +
-        `Adaptive CN: ${fm(Math.min(...g.cn),1)}–${fm(Math.max(...g.cn),1)} (mean ${fm(g.cn.reduce((a,b)=>a+b,0)/N,1)}); mean slope ${fm(g.terrainStats.meanSlopePct,1)}%.<br>` +
-        `Neighbourhood hardscape index: ${fm(100*cl.imperviousness.reduce((a,b)=>a+b,0)/N,1)}%; adaptive grid: ${fm(N)} cells.` +
+        `<b>${g.nx} × ${g.ny} grid cells</b> at ${fm(g.ct, 1)} m actual cells (requested ${fm(g.requestedCellSize)} m; ${fm(g.nx * g.ct)} × ${fm(g.H)} m).` +
+        (g.mask ? `<br>${fm(activeCells)} cells inside the selected ward boundary.` : '') + '<br>' +
+        `Elevation ${fm(activeStats.minZ, 1)}–${fm(activeStats.maxZ, 1)} m, open terrain zoom ${g.zoom}.<br>` +
+        `Cover: ${fm(100 * cl.counts[0] / activeCells)}% mapped impervious, ${fm(100 * cl.counts[1] / activeCells)}% green, ${fm(100 * cl.counts[2] / activeCells)}% other pervious.<br>` +
+        `Adaptive CN: ${fm(activeStats.minCN,1)}–${fm(activeStats.maxCN,1)} (mean ${fm(activeStats.totalCN/activeCells,1)}); mean slope ${fm(g.terrainStats.meanSlopePct,1)}%.<br>` +
+        `Neighbourhood hardscape index: ${fm(100*activeStats.built/activeCells,1)}%; adaptive grid: ${fm(N)} cells.` +
         (g.nanCount ? `<br><span class="warn">${g.nanCount} cells had no elevation and were set to the mean.</span>` : '');
       showCover();
       $('btnRain').disabled = false;
-      log(`Grid ready: ${N} cells.`);
+      log(`Grid ready: ${activeCells} active cells.`);
     } catch (err) { log('Terrain failed: ' + err.message, 'err'); }
-    finally { $('btnTerrain').disabled = APP.bbox ? areaKm2(APP.bbox) > MAX_AREA_KM2 : true; setProgress(0, ''); }
+    finally { $('btnTerrain').disabled = APP.bbox ? selectedAreaKm2() > MAX_AREA_KM2 : true; setProgress(0, ''); }
   };
 
   function showCover() {
@@ -299,7 +401,8 @@
     const w = new Worker('js/worker.js');
     APP.worker = w;
     $('btnRun').disabled = true; setProgress(0, 'Running the model…');
-    log(`Running model: ${N} cells; spatial CN ${Math.min(...cn).toFixed(1)}–${Math.max(...cn).toFixed(1)}; land-cover Manning n ${Math.min(...g.manningN).toFixed(3)}–${Math.max(...g.manningN).toFixed(3)}; ${APP.rain.hours.length} h rain + up to ${POST_RAIN_HOURS} h after rain.`);
+    const activeCells = g.mask ? g.mask.reduce((sum, active) => sum + active, 0) : N;
+    log(`Running model: ${activeCells} active cells; spatial CN ${Math.min(...cn).toFixed(1)}–${Math.max(...cn).toFixed(1)}; land-cover Manning n ${Math.min(...g.manningN).toFixed(3)}–${Math.max(...g.manningN).toFixed(3)}; ${APP.rain.hours.length} h rain + up to ${POST_RAIN_HOURS} h after rain.`);
     w.onmessage = ev => {
       const m = ev.data;
       if (m.type === 'progress') setProgress(m.value, `Simulating… ${Math.round(100 * m.value)}%`);
@@ -317,7 +420,7 @@
     };
     w.onerror = e => { log('Worker error: ' + (e.message || 'unknown'), 'err'); $('btnRun').disabled = false; };
     w.postMessage({
-      nx: g.nx, ny: g.ny, ct: g.ct, z: g.z, cn, rain: APP.rain.hours,
+      nx: g.nx, ny: g.ny, ct: g.ct, z: g.z, cn, mask: g.mask, rain: APP.rain.hours,
       n: g.manningN, extraHours: POST_RAIN_HOURS, frames: 60
     });
   };
@@ -417,7 +520,8 @@
     const c = document.createElement('canvas'); c.width = nx; c.height = ny;
     const x = c.getContext('2d'), im = x.createImageData(nx, ny), d = im.data;
     for (let k = 0; k < nx * ny; k++) {
-      const p = fn(k); d[4*k] = p[0]; d[4*k+1] = p[1]; d[4*k+2] = p[2]; d[4*k+3] = p[3];
+      const p = APP.grid && APP.grid.mask && !APP.grid.mask[k] ? [0,0,0,0] : fn(k);
+      d[4*k] = p[0]; d[4*k+1] = p[1]; d[4*k+2] = p[2]; d[4*k+3] = p[3];
     }
     x.putImageData(im, 0, 0);
     const b = APP.bbox, url = c.toDataURL();
@@ -477,5 +581,5 @@
 
   /* ---------- init ---------- */
   $('rainMode').dispatchEvent(new Event('change'));
-  log('Bengaluru mode: wait for BBMP boundary, select a neighbourhood preset or draw inside BBMP, then fetch terrain.');
+  log('Bengaluru mode: wait for BBMP boundary, click a ward, choose a neighbourhood preset, or draw inside BBMP, then fetch terrain.');
 })();

@@ -106,6 +106,21 @@ const GIS = (function () {
     return { nx, ny, ct, z, xc, yc, mLon, mLat, H, W, zoom, nanCount, cellSize: cs, requestedCellSize: cellSize };
   }
 
+  function maskForGeometry(grid, bbox, geometry) {
+    const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] :
+      geometry.type === 'MultiPolygon' ? geometry.coordinates : [];
+    if (!polygons.length) throw new Error('Selected region has no supported polygon geometry.');
+    const mask = new Uint8Array(grid.nx * grid.ny);
+    for (let k = 0; k < mask.length; k++) {
+      const lon = bbox.w + grid.xc[k] / grid.mLon;
+      const lat = bbox.s + grid.yc[k] / grid.mLat;
+      mask[k] = polygons.some(poly =>
+        poly.length && pip(lon, lat, poly[0]) && !poly.slice(1).some(ring => pip(lon, lat, ring))
+      ) ? 1 : 0;
+    }
+    return mask;
+  }
+
   /** Overpass QL for buildings, roads and green areas inside a bounding box. */
   function overpassQuery(b) {
     const bb = `(${b.s},${b.w},${b.n},${b.e})`;
@@ -168,7 +183,7 @@ const GIS = (function () {
     }
     const counts = [0, 0, 0], imperviousness = new Float32Array(N);
     for (let k = 0; k < N; k++) {
-      counts[cls[k]]++;
+      if (!grid.mask || grid.mask[k]) counts[cls[k]]++;
       // Sub-grid impervious fraction proxy: roofs/roads are fully impervious; vegetated and residual land retain small connected hardscape fractions.
       imperviousness[k] = cls[k] === 0 ? 1 : cls[k] === 1 ? 0.04 : 0.12;
     }
@@ -180,15 +195,15 @@ const GIS = (function () {
 
   /** Terrain slope in percent and relief statistics, computed from the DEM grid. */
   function terrainStats(grid) {
-    const {nx,ny,ct,z}=grid, slopePct=new Float32Array(nx*ny); let sum=0,max=0,count=0;
+    const {nx,ny,ct,z}=grid, slopePct=new Float32Array(nx*ny); let sum=0,max=0,count=0,minZ=Infinity,maxZ=-Infinity;
     for(let j=0;j<ny;j++) for(let i=0;i<nx;i++){
       const k=j*nx+i, l=z[j*nx+Math.max(0,i-1)], r=z[j*nx+Math.min(nx-1,i+1)];
       const u=z[Math.max(0,j-1)*nx+i], d=z[Math.min(ny-1,j+1)*nx+i];
       const sx=(r-l)/(ct*(i===0||i===nx-1?1:2)), sy=(d-u)/(ct*(j===0||j===ny-1?1:2));
-      const pct=100*Math.hypot(sx,sy); slopePct[k]=pct; sum+=pct; max=Math.max(max,pct); count++;
+      const pct=100*Math.hypot(sx,sy); slopePct[k]=pct;
+      if (!grid.mask || grid.mask[k]) { sum+=pct; max=Math.max(max,pct); count++; minZ=Math.min(minZ,z[k]); maxZ=Math.max(maxZ,z[k]); }
     }
     grid.slopePct=slopePct;
-    const minZ=Math.min(...z),maxZ=Math.max(...z);
     return {meanSlopePct:sum/count,maxSlopePct:max,reliefM:maxZ-minZ};
   }
 
@@ -219,7 +234,9 @@ const GIS = (function () {
   /** Choose cell width from land-cover density and terrain slope complexity, within practical limits. */
   function recommendCellSize(grid, classified, requested=10) {
     const stats=terrainStats(grid), n=grid.nx*grid.ny, built=classified.imperviousness||[];
-    let meanBuilt=0; for(let k=0;k<n;k++) meanBuilt+=built[k]||0; meanBuilt/=n;
+    let meanBuilt=0,count=0;
+    for(let k=0;k<n;k++) if(!grid.mask||grid.mask[k]) { meanBuilt+=built[k]||0; count++; }
+    meanBuilt/=count||1;
     const rough=Math.max(0,Math.min(1,stats.meanSlopePct/8));
     const factor=1.18-0.28*meanBuilt-0.18*rough;
     const areaFloor=grid.W&&grid.H?Math.sqrt(grid.W*grid.H/12000):5;
@@ -249,5 +266,5 @@ const GIS = (function () {
     return { date: day, hours: mm, total: mm.reduce((a, b) => a + b, 0), mode };
   }
 
-  return { buildTerrain, fetchFeatures, toFeatures, classify, rainfall, terrainStats, assignCurveNumbers, assignManningRoughness, recommendCellSize, mPerDegLon, mPerDegLat };
+  return { buildTerrain, maskForGeometry, fetchFeatures, toFeatures, classify, rainfall, terrainStats, assignCurveNumbers, assignManningRoughness, recommendCellSize, mPerDegLon, mPerDegLat };
 })();

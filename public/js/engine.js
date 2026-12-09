@@ -63,6 +63,7 @@
   /**
    * Run the time-stepped model.
    * o.nx, o.ny   grid size; row 0 is the north row
+   * o.mask       optional Uint8Array active-cell mask (nonzero cells are in the model)
    * o.ct         cell size [m]
    * o.z          Float64Array ground elevation [m], length nx*ny
    * o.cn         Float64Array curve number per cell
@@ -73,11 +74,15 @@
    * o.onProgress(fraction) optional callback
    */
   function run(o) {
-    const nx = o.nx, ny = o.ny, ct = o.ct, z = o.z, cn = o.cn, rain = o.rain;
+    const nx = o.nx, ny = o.ny, ct = o.ct, z = o.z, cn = o.cn, rain = o.rain, mask = o.mask || null;
     const manning = o.n == null ? 0.03 : o.n, extraHours = o.extraHours == null ? 3 : o.extraHours;
     const frames = Math.max(2, o.frames || 48);
     const N = nx * ny, A = ct * ct, Hrs = rain.length;
     if (N > 60000) throw new Error('Grid too large for the in-browser model (' + N + ' cells; hard limit 60,000). Increase cell size or choose a smaller neighbourhood window.');
+    if (mask && mask.length !== N) throw new Error('Active-cell mask must match the model grid.');
+    let activeCount = 0;
+    for (let k = 0; k < N; k++) if (!mask || mask[k]) activeCount++;
+    if (!activeCount) throw new Error('Selected region does not contain any model cells. Choose a larger region.');
     if (typeof manning === 'number') {
       if (!Number.isFinite(manning) || manning <= 0) throw new Error('Manning roughness must be positive.');
     } else {
@@ -95,8 +100,15 @@
     };
 
     const bnd = new Uint8Array(N);
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++)
-      if (i === 0 || j === 0 || i === nx - 1 || j === ny - 1) bnd[j * nx + i] = 1;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      if (mask && !mask[k]) continue;
+      if (i === 0 || j === 0 || i === nx - 1 || j === ny - 1) { bnd[k] = 1; continue; }
+      for (let m = 0; m < 8; m++) {
+        const q = (j + NB[m][1]) * nx + (i + NB[m][0]);
+        if (mask && !mask[q]) { bnd[k] = 1; break; }
+      }
+    }
 
     const S = new Float64Array(N);          // stored water volume [m^3]
     const Qprev = new Float64Array(N);      // cumulative runoff depth [mm]
@@ -120,6 +132,7 @@
     const snapshot = () => {
       const depth = new Float32Array(N), vx = new Float32Array(N), vy = new Float32Array(N);
       for (let k = 0; k < N; k++) {
+        if (mask && !mask[k]) continue;
         depth[k] = S[k] / A;
         if (spd[k] > 0) {
           const i = k % nx, j = (k - i) / nx;
@@ -137,7 +150,7 @@
       const inRain = t < Hrs * 3600;
       if (!inRain) {
         // stop early once the area has drained
-        let tot = 0; for (let k = 0; k < N; k++) tot += S[k];
+        let tot = 0; for (let k = 0; k < N; k++) if (!mask || mask[k]) tot += S[k];
         if (tot < 0.5) { if (times.length === 0 || times[times.length - 1] * 3600 < t) snapshot(); break; }
       }
       if (t >= endT) break;
@@ -149,8 +162,9 @@
 
       // 1. rainfall and runoff for this step
       const Pn = Pcum(t1);
-      rainVol += (Pn - Pp) / 1000 * A * N;
+      rainVol += (Pn - Pp) / 1000 * A * activeCount;
       for (let k = 0; k < N; k++) {
+        if (mask && !mask[k]) continue;
         const q = scsQ(Pn, cn[k]);
         const dq = q - Qprev[k];
         Qprev[k] = q;
@@ -160,14 +174,16 @@
       Pp = Pn;
 
       // 2. water surface and steepest downhill neighbour
-      for (let k = 0; k < N; k++) eta[k] = z[k] + S[k] / A;
+      for (let k = 0; k < N; k++) if (!mask || mask[k]) eta[k] = z[k] + S[k] / A;
       for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
         const k = j * nx + i;
+        if (mask && !mask[k]) { dir[k] = -1; slope[k] = 0; continue; }
         if (bnd[k]) { dir[k] = -2; slope[k] = 0.01; continue; }
         let best = 0, bq = -1;
         for (let m = 0; m < 8; m++) {
           const di = NB[m][0], dj = NB[m][1], len = ct * NB[m][2];
           const q = (j + dj) * nx + (i + di);
+          if (mask && !mask[q]) continue;
           const s = (eta[k] - eta[q]) / len;
           if (s > best) { best = s; bq = q; }
         }
@@ -178,6 +194,7 @@
       let vmaxNew = 0.01, outStep = 0;
       for (let k = 0; k < N; k++) {
         out[k] = 0; spd[k] = 0;
+        if (mask && !mask[k]) continue;
         if (S[k] <= 0 || slope[k] <= 0) continue;
         const d = S[k] / A;
         const n = typeof manning === 'number' ? manning : manning[k];
@@ -209,6 +226,7 @@
 
       // 5. per-cell maxima and first wetting
       for (let k = 0; k < N; k++) {
+        if (mask && !mask[k]) continue;
         const d = S[k] / A, v = spd[k];
         if (d > maxD[k]) maxD[k] = d;
         if (v > maxV[k]) maxV[k] = v;
@@ -224,6 +242,7 @@
 
     let stored = 0, flooded = 0;
     for (let k = 0; k < N; k++) {
+      if (mask && !mask[k]) continue;
       stored += S[k];
       if (maxD[k] >= 0.05) flooded++;
     }
